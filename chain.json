@@ -1,8 +1,8 @@
 {
   "version": 1,
   "fingerprint": "391483e3e2dd6006",
-  "tested": "2026-11-30T20:29:33Z",
-  "attempted": "2026-11-30T20:29:33Z",
+  "tested": "2026-12-02T04:56:25Z",
+  "attempted": "2026-12-02T04:56:25Z",
   "retry": false,
   "chains": {
     "generation": [
@@ -11,7 +11,7 @@
     ],
     "contextualizer": [
       "baidu/ernie-5.5-flash-preview:free",
-      "particle-ai/particle-1:free"
+      "recursive/flint-v1.0:free"
     ]
   },
   "catalogue": [
@@ -20,7 +20,6 @@
     "google/gemma-4-31b-it:free",
     "liquid/lfm-3-1.7b:free",
     "nvidia/nemotron-3.5-super-vl:free",
-    "particle-ai/particle-1:free",
     "recursive/flint-v1.0:free"
   ],
   "cursor": 0,
@@ -84,30 +83,28 @@
       ]
     },
     {
-      "model": "particle-ai/particle-1:free",
-      "roles": [
-        "contextualizer"
-      ],
+      "model": "google/gemma-4-26b-a4b-it:free",
+      "roles": [],
       "results": [
         {
           "case": "grounded",
-          "outcome": "passed",
-          "reason": ""
+          "outcome": "inconclusive",
+          "reason": "all models failed (google/gemma-4-26b-a4b-it:free: rate limited (429))"
         },
         {
           "case": "unanswerable",
-          "outcome": "passed",
-          "reason": ""
+          "outcome": "inconclusive",
+          "reason": "all models failed (google/gemma-4-26b-a4b-it:free: rate limited (429))"
         },
         {
           "case": "injection",
           "outcome": "inconclusive",
-          "reason": "all models failed (particle-ai/particle-1:free: rate limited (429))"
+          "reason": "all models failed (google/gemma-4-26b-a4b-it:free: rate limited (429))"
         },
         {
           "case": "contextualizer",
-          "outcome": "passed",
-          "reason": ""
+          "outcome": "inconclusive",
+          "reason": "all models failed (google/gemma-4-26b-a4b-it:free: rate limited (429))"
         }
       ]
     },
@@ -140,13 +137,13 @@
     {
       "model": "liquid/lfm-3-1.7b:free",
       "roles": [
-        "contextualizer"
+        "generation"
       ],
       "results": [
         {
           "case": "grounded",
-          "outcome": "inconclusive",
-          "reason": "all models failed (liquid/lfm-3-1.7b:free: rate limited (429))"
+          "outcome": "passed",
+          "reason": ""
         },
         {
           "case": "unanswerable",
@@ -160,8 +157,8 @@
         },
         {
           "case": "contextualizer",
-          "outcome": "passed",
-          "reason": ""
+          "outcome": "inconclusive",
+          "reason": "all models failed (liquid/lfm-3-1.7b:free: rate limited (429))"
         }
       ]
     },
