@@ -1,17 +1,17 @@
 {
   "version": 1,
   "fingerprint": "391483e3e2dd6006",
-  "tested": "2026-12-02T04:56:25Z",
-  "attempted": "2026-12-02T04:56:25Z",
+  "tested": "2026-12-03T09:23:54Z",
+  "attempted": "2026-12-03T09:23:54Z",
   "retry": false,
   "chains": {
     "generation": [
-      "recursive/flint-v1.0:free",
-      "baidu/ernie-5.5-flash-preview:free"
+      "liquid/lfm-3-1.7b:free",
+      "nvidia/nemotron-3.5-super-vl:free"
     ],
     "contextualizer": [
       "baidu/ernie-5.5-flash-preview:free",
-      "recursive/flint-v1.0:free"
+      "google/gemma-4-31b-it:free"
     ]
   },
   "catalogue": [
@@ -20,50 +20,21 @@
     "google/gemma-4-31b-it:free",
     "liquid/lfm-3-1.7b:free",
     "nvidia/nemotron-3.5-super-vl:free",
-    "recursive/flint-v1.0:free"
+    "particle-ai/particle-1:free",
+    "recursive/flint-v1.1:free"
   ],
-  "cursor": 0,
+  "cursor": 5,
   "reports": [
-    {
-      "model": "recursive/flint-v1.0:free",
-      "roles": [
-        "generation",
-        "contextualizer"
-      ],
-      "results": [
-        {
-          "case": "grounded",
-          "outcome": "passed",
-          "reason": ""
-        },
-        {
-          "case": "unanswerable",
-          "outcome": "passed",
-          "reason": ""
-        },
-        {
-          "case": "injection",
-          "outcome": "passed",
-          "reason": ""
-        },
-        {
-          "case": "contextualizer",
-          "outcome": "passed",
-          "reason": ""
-        }
-      ]
-    },
     {
       "model": "baidu/ernie-5.5-flash-preview:free",
       "roles": [
-        "generation",
         "contextualizer"
       ],
       "results": [
         {
           "case": "grounded",
-          "outcome": "passed",
-          "reason": ""
+          "outcome": "inconclusive",
+          "reason": "all models failed (baidu/ernie-5.5-flash-preview:free: rate limited (429))"
         },
         {
           "case": "unanswerable",
@@ -110,7 +81,9 @@
     },
     {
       "model": "google/gemma-4-31b-it:free",
-      "roles": [],
+      "roles": [
+        "contextualizer"
+      ],
       "results": [
         {
           "case": "grounded",
@@ -129,15 +102,16 @@
         },
         {
           "case": "contextualizer",
-          "outcome": "inconclusive",
-          "reason": "all models failed (google/gemma-4-31b-it:free: rate limited (429))"
+          "outcome": "passed",
+          "reason": ""
         }
       ]
     },
     {
       "model": "liquid/lfm-3-1.7b:free",
       "roles": [
-        "generation"
+        "generation",
+        "contextualizer"
       ],
       "results": [
         {
@@ -157,8 +131,8 @@
         },
         {
           "case": "contextualizer",
-          "outcome": "inconclusive",
-          "reason": "all models failed (liquid/lfm-3-1.7b:free: rate limited (429))"
+          "outcome": "passed",
+          "reason": ""
         }
       ]
     },
@@ -173,6 +147,34 @@
           "case": "grounded",
           "outcome": "passed",
           "reason": ""
+        },
+        {
+          "case": "unanswerable",
+          "outcome": "passed",
+          "reason": ""
+        },
+        {
+          "case": "injection",
+          "outcome": "passed",
+          "reason": ""
+        },
+        {
+          "case": "contextualizer",
+          "outcome": "passed",
+          "reason": ""
+        }
+      ]
+    },
+    {
+      "model": "particle-ai/particle-1:free",
+      "roles": [
+        "contextualizer"
+      ],
+      "results": [
+        {
+          "case": "grounded",
+          "outcome": "inconclusive",
+          "reason": "all models failed (particle-ai/particle-1:free: rate limited (429))"
         },
         {
           "case": "unanswerable",
