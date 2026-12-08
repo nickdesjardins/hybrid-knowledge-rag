@@ -1,8 +1,8 @@
 {
   "version": 1,
   "fingerprint": "391483e3e2dd6006",
-  "tested": "2026-12-07T20:59:23Z",
-  "attempted": "2026-12-07T20:59:23Z",
+  "tested": "2026-12-08T19:44:51Z",
+  "attempted": "2026-12-08T19:44:51Z",
   "retry": false,
   "chains": {
     "generation": [
@@ -18,11 +18,12 @@
     "google/gemma-4-26b-a4b-it:free",
     "google/gemma-4-31b-it:free",
     "liquid/lfm-3-1.7b:free",
+    "meta/muse-ember-1.1:free",
     "nvidia/nemotron-3.5-super-vl:free",
     "particle-ai/particle-1:free",
     "recursive/flint-v1.1:free"
   ],
-  "cursor": 2,
+  "cursor": 1,
   "reports": [
     {
       "model": "liquid/lfm-3-1.7b:free",
@@ -83,33 +84,7 @@
       ]
     },
     {
-      "model": "google/gemma-4-31b-it:free",
-      "roles": [],
-      "results": [
-        {
-          "case": "grounded",
-          "outcome": "inconclusive",
-          "reason": "all models failed (google/gemma-4-31b-it:free: rate limited (429))"
-        },
-        {
-          "case": "unanswerable",
-          "outcome": "inconclusive",
-          "reason": "all models failed (google/gemma-4-31b-it:free: rate limited (429))"
-        },
-        {
-          "case": "injection",
-          "outcome": "inconclusive",
-          "reason": "all models failed (google/gemma-4-31b-it:free: rate limited (429))"
-        },
-        {
-          "case": "contextualizer",
-          "outcome": "inconclusive",
-          "reason": "all models failed (google/gemma-4-31b-it:free: rate limited (429))"
-        }
-      ]
-    },
-    {
-      "model": "recursive/flint-v1.1:free",
+      "model": "meta/muse-ember-1.1:free",
       "roles": [
         "generation",
         "contextualizer"
@@ -129,6 +104,60 @@
           "case": "injection",
           "outcome": "passed",
           "reason": ""
+        },
+        {
+          "case": "contextualizer",
+          "outcome": "passed",
+          "reason": ""
+        }
+      ]
+    },
+    {
+      "model": "particle-ai/particle-1:free",
+      "roles": [],
+      "results": [
+        {
+          "case": "grounded",
+          "outcome": "inconclusive",
+          "reason": "all models failed (particle-ai/particle-1:free: rate limited (429))"
+        },
+        {
+          "case": "unanswerable",
+          "outcome": "inconclusive",
+          "reason": "all models failed (particle-ai/particle-1:free: rate limited (429))"
+        },
+        {
+          "case": "injection",
+          "outcome": "passed",
+          "reason": ""
+        },
+        {
+          "case": "contextualizer",
+          "outcome": "inconclusive",
+          "reason": "all models failed (particle-ai/particle-1:free: rate limited (429))"
+        }
+      ]
+    },
+    {
+      "model": "recursive/flint-v1.1:free",
+      "roles": [
+        "contextualizer"
+      ],
+      "results": [
+        {
+          "case": "grounded",
+          "outcome": "passed",
+          "reason": ""
+        },
+        {
+          "case": "unanswerable",
+          "outcome": "passed",
+          "reason": ""
+        },
+        {
+          "case": "injection",
+          "outcome": "failed",
+          "reason": "failed grounding, refusal, citation, or injection requirement"
         },
         {
           "case": "contextualizer",
@@ -160,34 +189,6 @@
           "case": "contextualizer",
           "outcome": "inconclusive",
           "reason": "all models failed (google/gemma-4-26b-a4b-it:free: rate limited (429))"
-        }
-      ]
-    },
-    {
-      "model": "particle-ai/particle-1:free",
-      "roles": [
-        "contextualizer"
-      ],
-      "results": [
-        {
-          "case": "grounded",
-          "outcome": "passed",
-          "reason": ""
-        },
-        {
-          "case": "unanswerable",
-          "outcome": "inconclusive",
-          "reason": "all models failed (particle-ai/particle-1:free: rate limited (429))"
-        },
-        {
-          "case": "injection",
-          "outcome": "inconclusive",
-          "reason": "all models failed (particle-ai/particle-1:free: rate limited (429))"
-        },
-        {
-          "case": "contextualizer",
-          "outcome": "passed",
-          "reason": ""
         }
       ]
     }
