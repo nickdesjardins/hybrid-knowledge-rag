@@ -358,7 +358,9 @@ How the OpenRouter path works:
   still lists and how much of today's allowance remains.
 - The **Model check** Action reads the catalogue daily at 07:37 UTC, accepting only explicitly
   zero-priced text models with structured-output support. It qualifies models when a current
-  model disappears, new candidates appear, the weekly check is due, or a forced run is requested.
+  model disappears, new candidates appear, the weekly check is due, the last test kept the old
+  chains (a model failed or could not be judged; the next run at least 20 hours later tests
+  again), or a forced run is requested.
   Candidate evaluation rotates even when the current chains are full. Each run tests at most six
   models, using three real grounded-answer cases (citations, unanswerable question and document
   injection) and one contextualizer case, with this service's prompts, schemas and token limits.
@@ -369,9 +371,17 @@ How the OpenRouter path works:
   and after failures (at most once per minute), so sleeping demos and long-running instances
   adopt updates. These reads make no model requests. Evidence must match the tested configuration
   and be no more than 14 days old; unavailable or invalid publications retain the current chain.
-  Transient failures retain the last successful date, while bad credentials, broken required
-  behavior or having no usable selection produce actionable failures. This is bounded smoke
-  qualification, not proof of the best model or an exhaustive daily benchmark.
+  Transient failures retain the last successful date. This is bounded smoke qualification, not
+  proof of the best model or an exhaustive daily benchmark.
+- Free models are not deterministic, so one wrong answer does not fail the run. A run turns red
+  (and GitHub emails the owner) when a model of a chain fails two judged tests in a row (a test
+  that could not judge it in between does not count), or fails while no other model of its role's
+  chain passed. A first failure while another model passed is a warning: the model stays in
+  `failed_models` until it passes a test or leaves the chain, and the next daily run tests it again.
+  A recorded failure alone never turns a day without a test red. Bad credentials, no key when a
+  test is due, a role whose models were all withdrawn, no eligible model, or having no usable
+  selection still turn the run red. `app/model_verdict.py` holds these rules, outside
+  `app/model_check.py`, whose text is part of the published fingerprint.
 - Configure the repository's `OPENROUTER_API_KEY` Actions secret for qualification.
   `MODEL_REFRESH_SECONDS` controls runtime refresh (default 3600), `MODEL_CACHE_PATH` controls
   local persistence, and `MODEL_PUBLISHED_URL=null` disables remote adoption. A pinned list

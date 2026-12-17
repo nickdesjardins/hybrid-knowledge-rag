@@ -4,17 +4,21 @@ from __future__ import annotations
 
 import argparse
 import json
+import urllib.error
 from datetime import UTC, datetime, timedelta
 from http.client import IncompleteRead
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from app import model_check, model_selection
+from app import model_check, model_selection, model_verdict
 from app.config import DEFAULT_OPENROUTER_CHAIN, Settings, parse_model_chain
 from app.errors import ProviderError
 from app.model_selection import PublishedModels, eligible, fingerprint, parse
 from app.openrouter import ChatOutcome, OpenRouterChat, RateLimiter
+
+A, B = "vendor/a:free", "vendor/b:free"
 
 
 def settings(tmp_path, **kwargs):
@@ -37,6 +41,37 @@ def publication(config, **kwargs):
         "catalogue": ["vendor/current:free"],
         "cursor": 0,
         **kwargs,
+    }
+
+
+def catalogue(*models):
+    return {
+        "data": [
+            {
+                "id": model,
+                "pricing": {"prompt": "0", "completion": "0"},
+                "architecture": {"output_modalities": ["text"]},
+                "supported_parameters": ["response_format"],
+            }
+            for model in models
+        ]
+    }
+
+
+def report(model, generation, contextualizer):
+    """A qualify() result: every grounded-answer case gets ``generation``."""
+    outcomes = {"generation": generation, "contextualizer": contextualizer}
+    return {
+        "model": model,
+        "roles": [role for role, outcome in outcomes.items() if outcome == "passed"],
+        "results": [
+            {
+                "case": case,
+                "outcome": contextualizer if case == "contextualizer" else generation,
+                "reason": "controlled outcome",
+            }
+            for case in model_check.CASES
+        ],
     }
 
 
@@ -198,8 +233,9 @@ async def test_failed_check_preserves_evidence_and_distinguishes_transient_error
 
     monkeypatch.setattr(model_check, "qualify", unanswered)
     out = tmp_path / "out.json"
+    # "failed": the only model of each chain failed, so nobody else passed and the run is red.
     assert (
-        await model_check.run(argparse.Namespace(previous=previous, out=out, force=False))
+        await model_verdict.run(argparse.Namespace(previous=previous, out=out, force=False))
         == exit_code
     )
     kept = json.loads(out.read_text())
@@ -225,7 +261,7 @@ async def test_insufficient_budget_sends_no_model_requests(tmp_path, monkeypatch
 
     monkeypatch.setattr(model_check, "qualify", forbidden)
     assert (
-        await model_check.run(argparse.Namespace(previous=None, out=tmp_path / "out", force=True))
+        await model_verdict.run(argparse.Namespace(previous=None, out=tmp_path / "out", force=True))
         == 1
     )
 
@@ -311,10 +347,12 @@ async def test_qualification_uses_actual_grounding_and_keeps_roles_separate(
     "next_run",
     ["cooldown", "catalogue_outage", "key_outage", "quota", "unknown_quota", "inconclusive"],
 )
-async def test_known_quality_failure_stays_red_across_deferred_or_inconclusive_runs(
-    tmp_path, monkeypatch, next_run
+async def test_recorded_quality_failure_is_a_warning_on_deferred_or_inconclusive_runs(
+    tmp_path, monkeypatch, capsys, next_run
 ):
     config = settings(tmp_path)
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary.md"))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output.txt"))
     now = datetime.now(UTC)
     record = publication(
         config,
@@ -366,11 +404,281 @@ async def test_known_quality_failure_stays_red_across_deferred_or_inconclusive_r
     monkeypatch.setattr(model_check, "read_json", metadata)
     monkeypatch.setattr(model_check, "qualify", probe)
     out = tmp_path / "out.json"
-    assert await model_check.run(argparse.Namespace(previous=previous, out=out, force=False)) == 1
+    assert await model_verdict.run(argparse.Namespace(previous=previous, out=out, force=False)) == 0
     retained = json.loads((out if out.exists() else previous).read_text())
     assert retained["tested"] == record["tested"]
     assert retained["chains"] == record["chains"]
+    # Still recorded: the next run that judges it decides between clearing it and red.
     assert retained["failed_models"] == {"generation": ["vendor/current:free"]}
+    printed = capsys.readouterr().out
+    assert (
+        "::warning title=Model check warning::vendor/current:free failed its last judged "
+        "generation test" in printed
+    )
+    assert "::error" not in printed
+    assert "turns red if it fails again" in (tmp_path / "summary.md").read_text(encoding="utf-8")
+    assert not (tmp_path / "output.txt").exists()
+
+
+class Daily:
+    """Runs the scheduled entry point on a fake clock; each run's file is the next run's input.
+
+    The last test kept the old chains (retry), so the first run tests. Contextualizer cases are
+    inconclusive unless a test says otherwise, so the chains stay kept and failures are recorded.
+    """
+
+    def __init__(self, tmp_path, monkeypatch, capsys, chains):
+        self.now = datetime.now(UTC)
+        start = (self.now - timedelta(days=2)).strftime(model_selection.STAMP)
+        models = sorted({model for chain in chains.values() for model in chain})
+        record = publication(
+            settings(tmp_path),
+            tested=start,
+            attempted=start,
+            retry=True,
+            chains=chains,
+            catalogue=models,
+        )
+        self.previous = tmp_path / "previous.json"
+        self.previous.write_text(json.dumps(record), encoding="utf-8")
+        self.out = tmp_path / "out.json"
+        self.summary = tmp_path / "summary.md"
+        self.output = tmp_path / "output.txt"
+        self.capsys = capsys
+        self.outcomes = {}
+        self.tested = []
+        clock = self
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return clock.now
+
+        def metadata(url, *args):
+            if url.endswith("/models"):
+                return catalogue(*models)
+            return {"data": {"free_model_daily_requests": {"remaining": 100}}}
+
+        async def qualify(config, model, limiter):
+            self.tested.append(model)
+            return report(model, *self.outcomes[model])
+
+        monkeypatch.setattr(model_check, "datetime", Clock)
+        monkeypatch.setattr(model_check, "read_json", metadata)
+        monkeypatch.setattr(model_check, "qualify", qualify)
+        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test-only")
+        monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(self.summary))
+        monkeypatch.setenv("GITHUB_OUTPUT", str(self.output))
+
+    async def run(self, hours, outcomes=None):
+        """Moves the clock on, runs once, and returns the exit status."""
+        self.now += timedelta(hours=hours)
+        self.outcomes = outcomes or {}
+        self.tested = []
+        self.summary.unlink(missing_ok=True)
+        self.output.unlink(missing_ok=True)
+        args = argparse.Namespace(previous=self.previous, out=self.out, force=False)
+        status = await model_verdict.run(args)
+        self.printed = self.capsys.readouterr().out
+        if self.out.exists():
+            self.out.replace(self.previous)
+        self.record = json.loads(self.previous.read_text(encoding="utf-8"))
+        return status
+
+    @property
+    def reason(self):
+        return self.output.read_text(encoding="utf-8") if self.output.exists() else ""
+
+
+PAIR = {role: [A, B] for role in model_selection.ROLES}
+FAILS = {A: ("failed", "inconclusive"), B: ("passed", "inconclusive")}
+UNJUDGED = {A: ("inconclusive", "inconclusive"), B: ("passed", "inconclusive")}
+PASSES = {A: ("passed", "inconclusive"), B: ("passed", "inconclusive")}
+
+
+async def test_first_failure_with_a_passing_sibling_is_a_recorded_warning(
+    tmp_path, monkeypatch, capsys
+):
+    daily = Daily(tmp_path, monkeypatch, capsys, PAIR)
+    assert await daily.run(0, FAILS) == 0
+    assert daily.tested == [A, B]
+    assert daily.record["failed_models"] == {"generation": [A]}
+    assert daily.record["chains"] == PAIR
+    assert (
+        f"::warning title=Model check warning::{A} failed the generation test; {B} of the same "
+        "chain passed it" in daily.printed
+    )
+    summary = daily.summary.read_text(encoding="utf-8")
+    assert "recorded in chain.json" in summary and "turns red if it fails again" in summary
+    assert "::error" not in daily.printed and daily.reason == ""
+    # The rules apply only inside the run: model_check's own functions are put back.
+    assert model_check.unresolved is not model_verdict.unresolved
+    assert model_check.due is model_verdict._due
+
+
+@pytest.mark.parametrize("between", [[], [UNJUDGED]], ids=["next test", "after an unjudged test"])
+async def test_same_model_failing_its_next_judged_test_turns_red(
+    tmp_path, monkeypatch, capsys, between
+):
+    daily = Daily(tmp_path, monkeypatch, capsys, PAIR)
+    assert await daily.run(0, FAILS) == 0
+    for outcomes in between:
+        # Could not judge A: the failure stays recorded, and the run is only a warning.
+        assert await daily.run(24, outcomes) == 0
+        assert daily.record["failed_models"] == {"generation": [A]}
+        assert f"{A} failed its last judged generation test" in daily.printed
+    assert await daily.run(24, FAILS) == 1
+    assert "testing it again" in daily.summary.read_text(encoding="utf-8")
+    assert daily.reason.startswith(f"reason=Two failures in a row: {A} failed the generation test")
+    assert "run Model check by hand with force" in daily.reason
+    assert f"::error title=Model check failed::Two failures in a row: {A}" in daily.printed
+    assert daily.record["failed_models"] == {"generation": [A]}
+
+
+async def test_failures_in_a_row_are_counted_per_role(tmp_path, monkeypatch, capsys):
+    daily = Daily(tmp_path, monkeypatch, capsys, PAIR)
+    assert await daily.run(0, FAILS) == 0
+    # A now fails the contextualizer case for the first time, while B passes it.
+    outcomes = {A: ("inconclusive", "failed"), B: ("inconclusive", "passed")}
+    assert await daily.run(24, outcomes) == 0
+    assert daily.record["failed_models"] == {"generation": [A], "contextualizer": [A]}
+    assert f"{A} failed the contextualizer test; {B} of the same chain" in daily.printed
+    assert f"{A} failed its last judged generation test" in daily.printed
+    assert daily.reason == ""
+
+
+async def test_failure_episode_cleared_by_a_passing_retest_never_turns_red(
+    tmp_path, monkeypatch, capsys
+):
+    daily = Daily(tmp_path, monkeypatch, capsys, PAIR)
+    statuses = [await daily.run(0, FAILS)]
+    # One hour later no test is due: the clock started again with the test that just ran.
+    statuses.append(await daily.run(1))
+    assert daily.tested == []
+    assert f"{A} failed its last judged generation test" in daily.printed
+    statuses.append(await daily.run(23, UNJUDGED))
+    assert daily.tested == [A, B]
+    statuses.append(await daily.run(24, PASSES))
+    assert statuses == [0, 0, 0, 0]
+    assert daily.record["failed_models"] == {}
+    assert "::warning" not in daily.printed
+
+
+@pytest.mark.parametrize(
+    "chains,outcomes",
+    [
+        (
+            {role: [A] for role in model_selection.ROLES},
+            {A: ("failed", "passed")},
+        ),
+        (PAIR, {A: ("failed", "inconclusive"), B: ("inconclusive", "inconclusive")}),
+    ],
+    ids=["only model of its role", "other model not judged"],
+)
+async def test_failure_with_no_other_passing_model_of_its_role_turns_red(
+    tmp_path, monkeypatch, capsys, chains, outcomes
+):
+    daily = Daily(tmp_path, monkeypatch, capsys, chains)
+    assert await daily.run(0, outcomes) == 1
+    assert daily.reason.startswith(f"reason=No other model passed: {A} failed the generation test")
+    assert daily.record["failed_models"] == {"generation": [A]}
+
+
+async def test_an_ignored_previous_file_with_a_malformed_failure_record_is_no_record(
+    tmp_path, monkeypatch, capsys
+):
+    daily = Daily(tmp_path, monkeypatch, capsys, PAIR)
+    record = json.loads(daily.previous.read_text(encoding="utf-8"))
+    record["failed_models"] = [A]
+    daily.previous.write_text(json.dumps(record), encoding="utf-8")
+    # model_check ignores the file and tests again; the verdict must not trip over it either.
+    passing = {A: ("passed", "passed"), B: ("passed", "passed")}
+    assert await daily.run(0, passing) == 0
+    assert "Previous publication ignored: ValueError." in daily.printed
+    assert daily.record["chains"] == PAIR
+    assert "::warning" not in daily.printed and daily.reason == ""
+
+
+def test_recorded_failure_is_retested_after_the_retry_interval_and_not_before(tmp_path):
+    now = datetime.now(UTC)
+    record = publication(
+        settings(tmp_path),
+        tested=(now - timedelta(days=2)).strftime(model_selection.STAMP),
+        retry=True,
+        failed_models={"generation": ["vendor/current:free"]},
+    )
+    expected = {
+        19: None,
+        21: (
+            "a model of the chain failed its last test (generation: vendor/current:free); "
+            "testing it again"
+        ),
+    }
+    for hours, reason in expected.items():
+        record["attempted"] = (now - timedelta(hours=hours)).strftime(model_selection.STAMP)
+        assert model_verdict.due(record, record["catalogue"], now, False) == reason
+    # Only the wording changes: model_check.due already retests a kept chain after 20 hours.
+    assert model_check.due(record, record["catalogue"], now, False) == model_verdict.RETRY
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "no_previous",
+        "withdrawn_low_quota",
+        "nothing_listed",
+        "no_key",
+        "refused_key",
+        "management_key",
+        "rejected_during_test",
+    ],
+)
+async def test_other_red_reasons_stay_red(tmp_path, monkeypatch, problem):
+    config = settings(tmp_path)
+    now = datetime.now(UTC)
+    record = publication(
+        config,
+        tested=(now - timedelta(days=2)).strftime(model_selection.STAMP),
+        attempted=(now - timedelta(days=1)).strftime(model_selection.STAMP),
+        retry=True,
+        failed_models={"generation": ["vendor/current:free"]},
+    )
+    previous = tmp_path / "previous.json"
+    if problem != "no_previous":
+        previous.write_text(json.dumps(record), encoding="utf-8")
+    if problem != "no_key":
+        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test-only")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output.txt"))
+    listed = {"withdrawn_low_quota": ["vendor/other:free"], "nothing_listed": []}
+
+    def metadata(url, *args):
+        if url.endswith("/models"):
+            if problem == "no_previous":
+                raise TimeoutError()
+            return catalogue(*listed.get(problem, ["vendor/current:free"]))
+        if problem == "refused_key":
+            raise urllib.error.HTTPError(url, 401, "Unauthorized", None, None)
+        if problem == "management_key":
+            return {"data": {"is_management_key": True}}
+        remaining = 10 if problem == "withdrawn_low_quota" else 100
+        return {"data": {"free_model_daily_requests": {"remaining": remaining}}}
+
+    async def qualify(config, model, limiter):
+        assert problem == "rejected_during_test", "this problem must stop before model requests"
+        raise ProviderError("openrouter-auth", "invalid key")
+
+    monkeypatch.setattr(model_check, "read_json", metadata)
+    monkeypatch.setattr(model_check, "qualify", qualify)
+    out = tmp_path / "out.json"
+    assert await model_verdict.run(argparse.Namespace(previous=previous, out=out, force=False)) == 1
+    assert (tmp_path / "output.txt").read_text(encoding="utf-8").startswith("reason=")
+
+
+def test_scheduled_workflow_runs_the_verdict_entry_point():
+    workflow = Path(__file__).parents[1] / ".github" / "workflows" / "model-check.yml"
+    text = workflow.read_text(encoding="utf-8")
+    assert "python -m app.model_verdict --previous previous/chain.json --out out/chain.json" in text
+    assert "python -m app.model_check" not in text
 
 
 def test_role_success_clears_only_that_roles_known_failure(tmp_path):
@@ -394,7 +702,9 @@ def test_role_success_clears_only_that_roles_known_failure(tmp_path):
     )
     assert retained["failed_models"] == {"contextualizer": ["vendor/current:free"]}
     assert retained["tested"] == record["tested"]
-    assert model_check.unresolved(retained)
+    # Recorded, but a quality failure alone does not turn a run without a judging test red.
+    assert model_verdict.recorded(retained) == {"contextualizer": ["vendor/current:free"]}
+    assert not model_verdict.unresolved(retained)
 
 
 def test_withdrawal_remains_a_problem_after_a_metadata_outage(tmp_path):
@@ -402,12 +712,12 @@ def test_withdrawal_remains_a_problem_after_a_metadata_outage(tmp_path):
     record = publication(config)
     retained = model_check.retain(record, [], tmp_path / "out", now=datetime.now(UTC))
     reloaded = parse(json.dumps(retained), expected=fingerprint(config))
-    assert model_check.unresolved(reloaded)
+    assert model_verdict.unresolved(reloaded)
     assert reloaded["unavailable_roles"] == list(model_selection.ROLES)
     restored = model_check.retain(
         reloaded, record["catalogue"], tmp_path / "out", now=datetime.now(UTC)
     )
-    assert not model_check.unresolved(restored)
+    assert not model_verdict.unresolved(restored)
 
 
 async def test_concurrent_refresh_does_not_change_an_inflight_fallback_chain(tmp_path, monkeypatch):
@@ -485,7 +795,7 @@ async def test_only_published_passing_replacement_clears_a_failed_incumbent(tmp_
     )
     assert retained["failed_models"] == record["failed_models"]
     out = tmp_path / "out.json"
-    assert await model_check.run(argparse.Namespace(previous=previous, out=out, force=False)) == 0
+    assert await model_verdict.run(argparse.Namespace(previous=previous, out=out, force=False)) == 0
     published = json.loads(out.read_text())
     assert published["chains"]["generation"] == ["vendor/replacement:free"]
     assert not model_check.unresolved(published)
