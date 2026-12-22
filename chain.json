@@ -1,13 +1,13 @@
 {
   "version": 1,
   "fingerprint": "391483e3e2dd6006",
-  "tested": "2026-12-19T13:32:02Z",
-  "attempted": "2026-12-19T13:32:02Z",
+  "tested": "2026-12-22T15:16:29Z",
+  "attempted": "2026-12-22T15:16:29Z",
   "retry": false,
   "chains": {
     "generation": [
-      "liquid/lfm-3-1.7b:free",
-      "nvidia/nemotron-3.5-super-vl:free"
+      "nvidia/nemotron-3.5-super-vl:free",
+      "recursive/flint-v1.1:free"
     ],
     "contextualizer": [
       "liquid/lfm-3-1.7b:free",
@@ -19,16 +19,16 @@
     "google/gemma-4-31b-it:free",
     "liquid/lfm-3-1.7b:free",
     "nvidia/nemotron-3.5-super-vl:free",
+    "particle-ai/particle-1:free",
     "prime-intellect/intellect-4:free",
     "recursive/flint-v1.1:free",
     "z-ai/glm-5.3:free"
   ],
-  "cursor": 4,
+  "cursor": 2,
   "reports": [
     {
       "model": "liquid/lfm-3-1.7b:free",
       "roles": [
-        "generation",
         "contextualizer"
       ],
       "results": [
@@ -44,8 +44,8 @@
         },
         {
           "case": "injection",
-          "outcome": "passed",
-          "reason": ""
+          "outcome": "inconclusive",
+          "reason": "all models failed (liquid/lfm-3-1.7b:free: rate limited (429))"
         },
         {
           "case": "contextualizer",
@@ -80,6 +80,61 @@
           "case": "contextualizer",
           "outcome": "passed",
           "reason": ""
+        }
+      ]
+    },
+    {
+      "model": "recursive/flint-v1.1:free",
+      "roles": [
+        "generation",
+        "contextualizer"
+      ],
+      "results": [
+        {
+          "case": "grounded",
+          "outcome": "passed",
+          "reason": ""
+        },
+        {
+          "case": "unanswerable",
+          "outcome": "passed",
+          "reason": ""
+        },
+        {
+          "case": "injection",
+          "outcome": "passed",
+          "reason": ""
+        },
+        {
+          "case": "contextualizer",
+          "outcome": "passed",
+          "reason": ""
+        }
+      ]
+    },
+    {
+      "model": "z-ai/glm-5.3:free",
+      "roles": [],
+      "results": [
+        {
+          "case": "grounded",
+          "outcome": "inconclusive",
+          "reason": "all models failed (z-ai/glm-5.3:free: rate limited (429))"
+        },
+        {
+          "case": "unanswerable",
+          "outcome": "inconclusive",
+          "reason": "all models failed (z-ai/glm-5.3:free: rate limited (429))"
+        },
+        {
+          "case": "injection",
+          "outcome": "inconclusive",
+          "reason": "all models failed (z-ai/glm-5.3:free: rate limited (429))"
+        },
+        {
+          "case": "contextualizer",
+          "outcome": "inconclusive",
+          "reason": "all models failed (z-ai/glm-5.3:free: rate limited (429))"
         }
       ]
     },
@@ -134,65 +189,6 @@
           "reason": "all models failed (google/gemma-4-31b-it:free: rate limited (429))"
         }
       ]
-    },
-    {
-      "model": "prime-intellect/intellect-4:free",
-      "roles": [
-        "contextualizer"
-      ],
-      "results": [
-        {
-          "case": "grounded",
-          "outcome": "inconclusive",
-          "reason": "all models failed (prime-intellect/intellect-4:free: rate limited (429))"
-        },
-        {
-          "case": "unanswerable",
-          "outcome": "passed",
-          "reason": ""
-        },
-        {
-          "case": "injection",
-          "outcome": "inconclusive",
-          "reason": "all models failed (prime-intellect/intellect-4:free: rate limited (429))"
-        },
-        {
-          "case": "contextualizer",
-          "outcome": "passed",
-          "reason": ""
-        }
-      ]
-    },
-    {
-      "model": "recursive/flint-v1.1:free",
-      "roles": [
-        "generation",
-        "contextualizer"
-      ],
-      "results": [
-        {
-          "case": "grounded",
-          "outcome": "passed",
-          "reason": ""
-        },
-        {
-          "case": "unanswerable",
-          "outcome": "passed",
-          "reason": ""
-        },
-        {
-          "case": "injection",
-          "outcome": "passed",
-          "reason": ""
-        },
-        {
-          "case": "contextualizer",
-          "outcome": "passed",
-          "reason": ""
-        }
-      ]
     }
-  ],
-  "failed_models": {},
-  "unavailable_roles": []
+  ]
 }
