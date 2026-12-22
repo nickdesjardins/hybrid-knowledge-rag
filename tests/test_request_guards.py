@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
+from typing import Any
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -370,6 +371,27 @@ async def test_corpus_listing_is_cached_and_invalidated() -> None:
     assert inner.calls == 5
 
 
+async def test_a_listing_read_during_an_upload_is_not_kept() -> None:
+    """It can miss the new document, and every answer for five minutes would then say nothing
+    about the pages of that document that were not read."""
+    inner = _CountingCatalogue()
+    cached = CachedCatalogue(inner, ttl_s=300)
+    read = inner.list_documents
+
+    async def read_while_an_upload_ends() -> list[DocumentSummary]:
+        documents = await read()
+        cached.invalidate()
+        return documents
+
+    inner.list_documents = read_while_an_upload_ends  # type: ignore[method-assign]
+    await cached.list_documents()
+    inner.list_documents = read  # type: ignore[method-assign]
+    await cached.list_documents()
+    assert inner.calls == 2
+    await cached.list_documents()
+    assert inner.calls == 2
+
+
 async def test_ingest_invalidates_the_cached_listing(
     settings: Settings, components: Components, store: InMemoryStore, sample_pdf_bytes: bytes
 ) -> None:
@@ -380,6 +402,26 @@ async def test_ingest_invalidates_the_cached_listing(
         files = {"file": ("a.pdf", sample_pdf_bytes, "application/pdf")}
         assert (await http.post("/api/v1/ingest", files=files)).status_code == 200
         assert len((await http.get("/api/v1/documents")).json()["documents"]) == 1
+
+
+async def test_an_upload_that_breaks_while_it_is_saved_refreshes_the_listing(
+    components: Components, store: InMemoryStore, sample_pdf_bytes: bytes
+) -> None:
+    """The document can be stored all the same, when only the confirmation was lost."""
+    from app.ingestion.pipeline import ingest_pdf
+
+    components.catalogue = CachedCatalogue(store, ttl_s=300)
+    assert await components.catalogue.list_documents() == []
+    save = store.store_document
+
+    async def save_and_lose_the_connection(**document: Any) -> str:
+        await save(**document)
+        raise ConnectionError("lost")
+
+    store.store_document = save_and_lose_the_connection  # type: ignore[method-assign]
+    with pytest.raises(ConnectionError):
+        await ingest_pdf(components, sample_pdf_bytes, "a.pdf")
+    assert len(await components.catalogue.list_documents()) == 1
 
 
 async def test_seeding_refreshes_a_listing_cached_before_it(

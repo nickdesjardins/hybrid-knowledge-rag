@@ -76,6 +76,7 @@
         <span class="result__meta" id="result-meta"></span>
       </header>
       <p class="result__answer" id="result-answer"></p>
+      <section class="unread" id="unread" aria-label="Pages that were not read" hidden></section>
       <section class="citations" aria-labelledby="cit-title">
         <h3 id="cit-title">Verbatim citations</h3>
         <ol id="citations"></ol>
@@ -90,7 +91,14 @@
 
   <section class="panel" id="corpus" aria-labelledby="corpus-title">
     <h2 id="corpus-title">What is in the corpus</h2>
+    <p class="muted">Only text is read. A page that is an image would need text recognition (OCR), which is not available here.</p>
     <ul class="docs" id="docs"><li class="muted">Loading…</li></ul>
+    <form class="upload" id="upload-form" hidden>
+      <label for="upload-file">Add a PDF</label>
+      <input id="upload-file" type="file" accept=".pdf,application/pdf" required>
+      <button class="btn" id="upload-btn" type="submit">Upload</button>
+    </form>
+    <p class="status" id="upload-status" role="status" aria-live="polite"></p>
     <p class="muted" id="limits"></p>
   </section>
 

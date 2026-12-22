@@ -88,7 +88,7 @@ status.
 
 | Stage | Module | What happens |
 |---|---|---|
-| Parse | `app/ingestion/pdf_parser.py` | PyMuPDF extracts text per page as layout blocks with bounding boxes. Hyphenated line breaks are joined, whitespace normalised. Encrypted or image-only PDFs are rejected with 400. Parsing runs in a worker thread. |
+| Parse | `app/ingestion/pdf_parser.py`, `app/ingestion/page_reader.py` | PyMuPDF extracts text per page as layout blocks with bounding boxes. Hyphenated line breaks are joined, whitespace normalised. Every page gets a status, so a page that was not read is reported with the reason, and one bad page does not stop the others: see [What is read and what is not](#what-is-read-and-what-is-not). Parsing runs in a worker thread. |
 | Chunk | `app/ingestion/chunker.py` | Blocks become units; markdown / numbered / ALL-CAPS headings are detected and recorded as the current section. Units are packed into chunks of `CHUNK_SIZE_TOKENS` with the last `CHUNK_OVERLAP_TOKENS` carried into the next chunk. Oversized paragraphs are recursively exploded into sentences, word windows, and finally token-boundary slices (URLs, dot leaders, CJK prose), always re-joined with the original separators so the stored text stays verbatim. Invariant: `token_count <= CHUNK_SIZE_TOKENS`. Each chunk records the page it starts on. Runs in a worker thread. |
 | Contextualize | `app/ingestion/contextualizer.py` | Claude Haiku 5.5 receives the whole document (prompt-cached with `cache_control`) plus the chunk and returns a short situational context. The first chunk is processed alone to create the cache entry, then the rest fan out under a semaphore; any failure, refusal, or truncation falls back to a deterministic heuristic preamble (title, section, page) so ingestion never fails because of the worker. Document text is wrapped in nonce-suffixed tags and declared untrusted in the system prompt. `CONTEXTUALIZER_PROVIDER` switches this stage to the OpenRouter free chain or to the offline heuristic. |
 | Embed | `app/retrieval/embedder.py` | Batched `text-embedding-3-small` (1536 dims) by default; `fastembed` for local ONNX models; `hashing` for an offline, non-semantic demo mode. |
@@ -100,6 +100,7 @@ Schema (created on startup, idempotent):
 CREATE EXTENSION IF NOT EXISTS vector;
 
 CREATE TABLE documents (id UUID PRIMARY KEY, title TEXT, filename TEXT, page_count INTEGER,
+                        pages_read INTEGER, unread_pages JSONB,   -- NULL: nobody checked
                         created_at TIMESTAMPTZ);
 
 CREATE TABLE document_chunks (
@@ -117,6 +118,48 @@ CREATE INDEX idx_chunks_hnsw ON document_chunks USING hnsw (embedding vector_cos
     WITH (m = 16, ef_construction = 64);
 CREATE INDEX idx_chunks_tsv  ON document_chunks USING gin (tsv_content);
 ```
+
+### What is read and what is not
+
+Only text is read: the characters that the PDF stores as text, filled-in form fields included. There
+is no text recognition (OCR), so words inside a picture are never read. Every page gets one status:
+
+| Status | When | Can a question find its words? |
+|---|---|---|
+| `read` | Its text was read. | Yes |
+| `image_without_text` | It shows something but holds no text: a scan, a photo, a drawing, or letters drawn as shapes. It needs OCR. | No |
+| `partly_read` | It holds fewer than 300 letters and digits, and images cover half of it or more, such as a scan with a typed stamp. Or it is damaged, and text may be missing or wrong; the error is given. | Only the text that was read |
+| `blank` | There is nothing to see on it. In a damaged file, it can also be a page whose content was lost. | It has none |
+| `failed` | It is damaged, or missing from the file; the error is given. The other pages are still read. | No |
+
+The result is stored with the document, so it is told everywhere the document is used:
+
+- **After an upload, in `GET /api/v1/documents` and in the corpus list of the web page:** the
+  number of pages in the file, the number read, every other page with its reason, and all of it in
+  words (`pages_summary`): "37 of 40 pages read. Pages 12 and 13 are images without text. Page 30
+  is blank."
+- **Beside an answer:** `documents_not_fully_read` lists the searched documents that have unread
+  pages, and the web page shows them under the answer. This matters most when the answer is "The
+  documents do not contain this": it may be on a page that was not read.
+
+Documents loaded before this check existed say "Not checked", never "all pages read". To check one,
+delete it from the `documents` table and upload the file again.
+
+What `read` does not promise:
+
+- **Words inside a picture, or drawn as shapes, on a page that also has typed text.** They are not
+  read, and the page still counts as `read`, unless it falls under the `partly_read` rule.
+- **The right characters.** A scan that already went through OCR is read with the mistakes of that
+  OCR. A font that does not say which letters it draws gives wrong characters. So does a damaged
+  one, and the PDF library does not always notice.
+- **Tables as tables.** Their words are read; their rows and columns are not kept.
+- **Sticky notes and attached files.** They are not read.
+
+A whole file is refused, with its name and the reason, when it is empty, too large, not a PDF, too
+damaged to open, protected by a password, without pages, without any text, or over `MAX_PDF_PAGES`
+or `MAX_CHUNKS_PER_DOCUMENT`. For example: "scan.pdf was refused: no text was found in it. 0 of 2
+pages read. Pages 1 and 2 are images without text. Reading an image needs text recognition (OCR),
+which is not available here."
 
 ### 2. Hybrid retrieval (`app/retrieval/hybrid_search.py`)
 
@@ -443,7 +486,10 @@ docker compose --profile full up --build
   `MAX_UPLOAD_BYTES`; every other POST is limited to `MAX_JSON_BODY_BYTES` (32 KB). Both limits
   apply to `Content-Length` and to streamed bodies. `MAX_PDF_PAGES` is checked before any text
   extraction and `MAX_CHUNKS_PER_DOCUMENT` bounds the number of LLM and embedding calls one
-  upload can trigger (both return 413).
+  upload can trigger (both return 413). A refusal names the file and the reason. Only an upload
+  refused before it is read (no valid key, a closed demo, or a body that is too large) cannot be
+  named, because the name is in the part that is not read. There is no time limit for reading one
+  PDF, so a file built to be slow holds up the others: give the key only to people you trust.
 - **Questions** are 3 to 2000 characters, refused when they contain control characters, and
   folded like the documents (ligatures to letters; superscripts, subscripts and fractions kept,
   so `10³` never becomes `103`).
@@ -492,7 +538,10 @@ shows the answer with its verbatim citations, and then walks through how that an
 one stage at a time, with the numbers from that very request: the vector and keyword ranks, the
 Reciprocal Rank Fusion arithmetic, how the cross-encoder reordered the candidates, how many
 quotes survived verification, and where the time went. Each step links to the file that
-implements it. Below the question box, a rank-fusion lab lets you change `k` or switch a search
+implements it. A note under the answer names the searched documents with pages that were not read,
+and the corpus list says what was read of each document. Where uploads need no key (`DEMO_MODE` off
+and no `API_KEY`), the page also has an upload form, which shows how many pages were read or why the
+file was refused. Below the question box, a rank-fusion lab lets you change `k` or switch a search
 arm off and watch the fused order change, and a glossary explains each concept in a few
 sentences. The teaching layer (`assets/explain.js` and `explain.css`) is shared verbatim with the
 project page; `tests/test_site.py` keeps the two copies identical and checks that every code link
@@ -563,10 +612,19 @@ curl -s -X POST http://localhost:8000/api/v1/ingest \
   "filename": "SOP-QA-017-cleaning-validation.pdf",
   "title": "SOP-QA-017 Cleaning Validation",
   "chunks_count": 142,
-  "pages_count": 38,
+  "pages_count": 40,
+  "pages_read": 37,
+  "unread_pages": [
+    {"page_number": 12, "status": "image_without_text", "error": null},
+    {"page_number": 13, "status": "image_without_text", "error": null},
+    {"page_number": 30, "status": "blank", "error": null}
+  ],
+  "pages_summary": "37 of 40 pages read. Pages 12 and 13 are images without text. Page 30 is blank.",
   "processing_time_ms": 24180.5
 }
 ```
+
+`GET /api/v1/documents` gives the same page fields for every document.
 
 ### Ask a question
 
@@ -593,9 +651,25 @@ curl -s -X POST http://localhost:8000/api/v1/query \
   "retrieval_latency_ms": 412.7,
   "total_latency_ms": 2890.3,
   "status": "answered",
-  "generation_model": "claude-opus-5-5"
+  "generation_model": "claude-opus-5-5",
+  "documents_not_fully_read": [
+    {
+      "document_id": "6b0f1c2e-3f7d-4a1e-9c1b-0c1f3a2d9e55",
+      "document_title": "SOP-QA-017 Cleaning Validation",
+      "pages_count": 40,
+      "pages_read": 37,
+      "unread_pages": [
+        {"page_number": 12, "status": "image_without_text", "error": null},
+        {"page_number": 13, "status": "image_without_text", "error": null},
+        {"page_number": 30, "status": "blank", "error": null}
+      ],
+      "pages_summary": "37 of 40 pages read. Pages 12 and 13 are images without text. Page 30 is blank."
+    }
+  ]
 }
 ```
+
+`documents_not_fully_read` is empty when every page of the searched documents was read.
 
 ### Restrict to one document
 
@@ -615,6 +689,7 @@ curl -s -X POST http://localhost:8000/api/v1/query \
   "confidence_score": 0.0,
   "citations": [],
   "status": "insufficient_context",
+  "documents_not_fully_read": [{"document_title": "SOP-QA-017 Cleaning Validation", ...}],
   ...
 }
 ```
@@ -681,6 +756,11 @@ developer shell full of real keys or odd `LOG_LEVEL` values cannot change the ou
   the chunks fusion cut, is refitted after an ingestion and never fails an answer), plus unit
   tests for quote anchoring (Unicode folds, ligatures, combining accents), preamble exclusion and
   prompt-injection resistance.
+- `tests/test_unread_pages.py` - what was read of every page, on small PDFs built in the test
+  (typed, scanned, scanned with a stamp, blank, damaged, missing): the status, one bad page that
+  does not stop the others, the sentence, the upload answer, the document list, the answer to a
+  question (with an answer, without one, without any passage, in one document) and every reason to
+  refuse a whole file.
 - `tests/test_vector_map.py` - the PCA on data with known answers (directions, explained
   variance, the sign convention, vector lengths that never move a dot, no map without spread in
   two directions), the map of one question (cosine similarities, stage ranks including chunks cut
@@ -712,8 +792,9 @@ developer shell full of real keys or odd `LOG_LEVEL` values cannot change the ou
 Live PostgreSQL integration tests run only when `TEST_DATABASE_URL` is set. They create and drop
 their own schema (`rag_test`), verify the DDL and index definitions, assert that the SQL RRF scores
 *and order* equal the Python reference (the chunks fusion cut included), exercise the document
-filter, check the dimension-drift guard, check that the vector map's read returns every chunk in
-corpus order with its stored embedding, begin page and preview (and similarities equal to
+filter, check the dimension-drift guard, check that what was read of each page is kept and that
+documents from an older database say "Not checked", check that the vector map's read returns
+every chunk in corpus order with its stored embedding, begin page and preview (and similarities equal to
 pgvector's `1 - <=>`), and confirm with `EXPLAIN` that the dense arm uses `idx_chunks_hnsw`:
 
 ```bash
@@ -794,6 +875,7 @@ hybrid-retrieval-engine/
 │   │                            # assets/explain.js is the walkthrough, lab and glossary
 │   ├── ingestion/
 │   │   ├── pdf_parser.py        # PyMuPDF blocks with page numbers and bboxes
+│   │   ├── page_reader.py       # one page: its text, and whether it was read
 │   │   ├── chunker.py           # structural recursive chunker with overlap and page maps
 │   │   ├── pipeline.py          # parse -> chunk -> contextualize -> embed -> store
 │   │   └── contextualizer.py    # Contextual Retrieval worker: Claude / OpenRouter / heuristic
@@ -836,7 +918,7 @@ intentionally out of scope here and land in later phases:
   in-process budget per visitor address, which a restart forgets and a second worker would not
   share).
 - Idempotent re-ingestion (content hash on `documents`) and a `DELETE /api/v1/documents/{id}`.
-- OCR for scanned PDFs, and tables: text is extracted as layout blocks only.
+- OCR: pages that need it are reported, not read. Tables: text is extracted as layout blocks only.
 - Observability: Langfuse tracing of every stage, token and cost telemetry (Phase 4).
 - Evaluation CI: golden query set, RAG-triad metrics, PR gating on faithfulness (Phase 4).
 - Redis semantic cache for repeated queries (Phase 4).
@@ -850,7 +932,7 @@ share and sell it, as long as copies keep the copyright notice and the license t
 is, without warranty.
 
 One dependency is not permissive. [PyMuPDF](https://pymupdf.readthedocs.io/) (`pymupdf`), which
-reads the PDFs in `app/ingestion/pdf_parser.py` and writes the sample corpus in
+reads the PDFs in `app/ingestion/` and writes the sample corpus in
 `scripts/make_demo_corpus.py`, is licensed under the
 [GNU AGPL v3](https://www.gnu.org/licenses/agpl-3.0.html) or under a commercial license from
 [Artifex](https://artifex.com/licensing/). The MIT license covers this repository's own code and

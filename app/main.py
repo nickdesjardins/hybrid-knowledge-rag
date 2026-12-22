@@ -45,7 +45,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from app import __version__
 from app.budget import BudgetExceeded, QueryBudget
 from app.config import Settings, get_settings
-from app.database import ChunkRecord, Database
+from app.database import Database
 from app.demo import sample_questions, seed_demo_corpus
 from app.errors import ConfigurationError, PDFParseError, PDFTooLargeError, ProviderError
 from app.generator.grounded_llm import (
@@ -56,7 +56,7 @@ from app.generator.grounded_llm import (
 )
 from app.ingestion.chunker import page_for_offset
 from app.ingestion.contextualizer import Contextualizer, build_contextualizer
-from app.ingestion.pipeline import EmptyDocumentError, ingest_pdf
+from app.ingestion.pipeline import DocumentStore, EmptyDocumentError, ingest_pdf
 from app.retrieval.embedder import Embedder, build_embedder, local_inference_gate
 from app.retrieval.hybrid_search import HybridSearcher, PostgresHybridSearcher
 from app.retrieval.reranker import Reranker, build_reranker
@@ -64,6 +64,7 @@ from app.retrieval.vector_map import VectorMapper
 from app.schemas import (
     AnswerStatus,
     CutChunk,
+    DocumentPages,
     DocumentsResponse,
     DocumentSummary,
     GroundedAnswer,
@@ -79,6 +80,7 @@ from app.schemas import (
     StageTimings,
     VectorMap,
 )
+from app.textnorm import one_line
 
 logger = logging.getLogger(__name__)
 
@@ -90,17 +92,6 @@ _BODYLESS_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 
 # ------------------------------------------------------------------------- components
-
-
-class DocumentStore(Protocol):
-    async def store_document(
-        self,
-        *,
-        title: str,
-        filename: str,
-        chunks: Sequence[ChunkRecord],
-        page_count: int | None = None,
-    ) -> uuid.UUID: ...
 
 
 class DocumentCatalogue(Protocol):
@@ -128,18 +119,25 @@ class CachedCatalogue:
         self._clock = clock
         self._cached: list[DocumentSummary] | None = None
         self._at = 0.0
+        self._generation = 0
         self._lock = asyncio.Lock()
 
     async def list_documents(self) -> list[DocumentSummary]:
         if self._ttl_s <= 0:
             return await self._inner.list_documents()
         async with self._lock:
-            if self._cached is None or self._clock() - self._at >= self._ttl_s:
-                self._cached = await self._inner.list_documents()
+            if self._cached is not None and self._clock() - self._at < self._ttl_s:
+                return list(self._cached)
+            generation = self._generation
+            documents = await self._inner.list_documents()
+            # An upload that finished during this read may be missing from it: do not keep it.
+            if generation == self._generation:
+                self._cached = documents
                 self._at = self._clock()
-            return list(self._cached)
+            return list(documents)
 
     def invalidate(self) -> None:
+        self._generation += 1
         self._cached = None
 
 
@@ -427,7 +425,8 @@ class RequestGuardMiddleware:
                 await _send_json(send, denial[0], {"detail": denial[1]}, denial[2])
                 return
             limit = self.settings.max_upload_bytes + MULTIPART_OVERHEAD_BYTES
-            detail = f"Request body exceeds MAX_UPLOAD_BYTES ({limit} bytes)"
+            # The file's name is in the body, which is refused before it is read.
+            detail = f"The upload was refused: {_too_large(self.settings.max_upload_bytes)}"
         else:
             limit = self.settings.max_json_body_bytes
             detail = f"Request body exceeds MAX_JSON_BODY_BYTES ({limit} bytes)"
@@ -585,7 +584,21 @@ async def list_documents(components: Components = Depends(get_components)) -> Do
     return DocumentsResponse(documents=documents)
 
 
-async def _read_upload(file: UploadFile, max_bytes: int) -> bytes:
+def _too_large(max_bytes: int) -> str:
+    megabyte = 1024 * 1024
+    size = (
+        f"{max_bytes / megabyte:.4g} MB" if max_bytes >= megabyte else f"{max_bytes / 1024:.4g} KB"
+    )
+    return f"it is larger than the limit of {size} (MAX_UPLOAD_BYTES)."
+
+
+def _refused(filename: str, reason: object) -> str:
+    """Why a whole file is refused, starting with its name: the page shows this as it is."""
+    name = filename if len(filename) <= 100 else f"{filename[:80]}…{filename[-15:]}"
+    return f"{name} was refused: {reason}"
+
+
+async def _read_upload(file: UploadFile, filename: str, max_bytes: int) -> bytes:
     """Second line of defence after ``RequestGuardMiddleware`` (exact per-file limit)."""
     buffer = bytearray()
     while True:
@@ -594,7 +607,7 @@ async def _read_upload(file: UploadFile, max_bytes: int) -> bytes:
             break
         buffer.extend(part)
         if len(buffer) > max_bytes:
-            raise HTTPException(413, f"Upload exceeds MAX_UPLOAD_BYTES ({max_bytes} bytes)")
+            raise HTTPException(413, _refused(filename, _too_large(max_bytes)))
     return bytes(buffer)
 
 
@@ -611,21 +624,18 @@ async def ingest(
 ) -> IngestResponse:
     settings = components.settings
 
-    filename = file.filename or "upload.pdf"
+    filename = one_line(file.filename or "") or "upload.pdf"
     is_pdf = filename.lower().endswith(".pdf") or (file.content_type or "") == "application/pdf"
     if not is_pdf:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Only PDF uploads are supported")
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, _refused(filename, "it is not a PDF."))
 
-    data = await _read_upload(file, settings.max_upload_bytes)
-    if not data:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Uploaded file is empty")
-
+    data = await _read_upload(file, filename, settings.max_upload_bytes)
     try:
         result = await ingest_pdf(components, data, filename, title)
     except PDFTooLargeError as exc:
-        raise HTTPException(413, str(exc)) from exc
+        raise HTTPException(413, _refused(filename, exc)) from exc
     except (PDFParseError, EmptyDocumentError) as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, _refused(filename, exc)) from exc
     except ProviderError as exc:
         raise _provider_http_error(exc) from exc
 
@@ -635,6 +645,8 @@ async def ingest(
         title=result.title,
         chunks_count=result.chunks_count,
         pages_count=result.pages_count,
+        pages_read=result.pages_read,
+        unread_pages=result.unread_pages,
         processing_time_ms=result.processing_time_ms,
     )
 
@@ -731,6 +743,7 @@ async def _answer(payload: QueryRequest, components: Components, started: float)
         StageTimings(embed_ms=embed_ms, search_ms=search_ms, rerank_ms=rerank_ms, map_ms=map_ms),
         union_size=hybrid.union_size,
     )
+    not_fully_read = await _documents_not_fully_read(components, payload.filter_document_id)
 
     if not reranked:
         total_ms = (time.perf_counter() - started) * 1000.0
@@ -749,6 +762,7 @@ async def _answer(payload: QueryRequest, components: Components, started: float)
             generation_model=None,
             pipeline=trace,
             vector_map=vector_map,
+            documents_not_fully_read=not_fully_read,
         )
 
     if components.generator is None:
@@ -780,6 +794,7 @@ async def _answer(payload: QueryRequest, components: Components, started: float)
     )
     answer.pipeline = trace
     answer.vector_map = vector_map
+    answer.documents_not_fully_read = not_fully_read
 
     fused_rank = {chunk.id: position for position, chunk in enumerate(candidates, start=1)}
     cited_ids = {citation.chunk_id for citation in answer.citations}
@@ -810,6 +825,27 @@ async def _answer(payload: QueryRequest, components: Components, started: float)
         total_ms,
     )
     return answer
+
+
+async def _documents_not_fully_read(
+    components: Components, document_id: str | None
+) -> list[DocumentPages]:
+    """The searched documents with pages the answer cannot take into account."""
+    try:
+        documents = await components.catalogue.list_documents()
+    except (SQLAlchemyError, OSError) as exc:
+        raise _database_http_error(exc) from exc
+    return [
+        DocumentPages(
+            document_id=document.id,
+            document_title=document.title,
+            pages_count=document.pages_count,
+            pages_read=document.pages_read,
+            unread_pages=document.unread_pages,
+        )
+        for document in documents
+        if document_id in (None, document.id) and not document.fully_read
+    ]
 
 
 async def _build_vector_map(
@@ -975,6 +1011,10 @@ async def playground_config(components: Components = Depends(get_components)) ->
         },
         # The repository is public, so the rules are no secret; showing them is the lesson.
         system_prompt=SYSTEM_PROMPT,
+        # The page cannot send a key, so it may upload only where no key is needed.
+        upload_limit_bytes=settings.max_upload_bytes
+        if settings.uploads_enabled and settings.api_key is None
+        else None,
     )
 
 

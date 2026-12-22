@@ -3,13 +3,124 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from datetime import datetime
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator
 
 from app.textnorm import fold_compat, has_control_characters
+
+# ------------------------------------------------------------ what was read of a document
+
+
+class PageStatus(StrEnum):
+    """What happened to one page of an uploaded PDF."""
+
+    READ = "read"
+    IMAGE_WITHOUT_TEXT = "image_without_text"
+    PARTLY_READ = "partly_read"
+    BLANK = "blank"
+    FAILED = "failed"
+
+
+#: How each reason reads after "Page 12" and after "Pages 12 and 13", in the order it is told.
+_PAGE_REASONS = {
+    PageStatus.IMAGE_WITHOUT_TEXT: ("is an image without text", "are images without text"),
+    PageStatus.PARTLY_READ: ("is partly read", "are partly read"),
+    PageStatus.FAILED: ("could not be read", "could not be read"),
+    PageStatus.BLANK: ("is blank", "are blank"),
+}
+NOT_CHECKED = (
+    "Not checked: this document was loaded before its pages were checked, "
+    "so some may not have been read."
+)
+
+
+class UnreadPage(BaseModel):
+    """A page that was not read, or not completely, and why."""
+
+    page_number: int = Field(ge=1)
+    status: PageStatus = Field(
+        description=(
+            "image_without_text: it needs text recognition (OCR). partly_read: a little text over "
+            "a large image, or a damaged page (error is set). blank: there is nothing on it. "
+            "failed: it could not be read (error is set)."
+        )
+    )
+    error: str | None = Field(default=None, description="What the PDF library reported.")
+
+
+def _page_numbers(pages: Sequence[UnreadPage]) -> str:
+    """For example "12 and 13", or "3, 7 to 12 and 20": three in a row or more are shortened."""
+    runs: list[list[int]] = []
+    for page in pages:
+        if runs and page.page_number == runs[-1][-1] + 1:
+            runs[-1].append(page.page_number)
+        else:
+            runs.append([page.page_number])
+    parts: list[str] = []
+    for run in runs:
+        parts += [f"{run[0]} to {run[-1]}"] if len(run) > 2 else [str(number) for number in run]
+    return parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} and {parts[-1]}"
+
+
+def _reason_sentence(status: PageStatus, pages: Sequence[UnreadPage]) -> str:
+    one, many = _PAGE_REASONS[status]
+    errors = list(dict.fromkeys(page.error for page in pages if page.error))
+    if errors:
+        detail = f" ({'first error: ' if len(errors) > 1 else ''}{errors[0]})"
+    elif status is PageStatus.PARTLY_READ:
+        detail = " (a little text over a large image)"
+    else:
+        detail = ""
+    subject, verb = ("Page", one) if len(pages) == 1 else ("Pages", many)
+    return f"{subject} {_page_numbers(pages)} {verb}{detail}."
+
+
+class PageReport(BaseModel):
+    """How much of a document was read: the same fields after an upload, in the corpus listing
+    and beside an answer."""
+
+    pages_count: int = Field(ge=0, description="Pages in the file.")
+    pages_read: int | None = Field(
+        default=None,
+        ge=0,
+        description=(
+            "Pages read completely. Null when the document was loaded before pages were checked."
+        ),
+    )
+    unread_pages: list[UnreadPage] | None = Field(
+        default=None,
+        description=(
+            "Every other page with the reason, blank pages included. Null when pages_read is."
+        ),
+    )
+
+    @computed_field(description="The three fields above in one or more plain sentences.")  # type: ignore[prop-decorator]
+    @property
+    def pages_summary(self) -> str:
+        if self.pages_read is None or self.unread_pages is None:
+            return NOT_CHECKED
+        noun = "page" if self.pages_count == 1 else "pages"
+        sentences = [f"{self.pages_read} of {self.pages_count} {noun} read."]
+        for status in _PAGE_REASONS:
+            for damaged in (False, True):
+                pages = [
+                    page
+                    for page in self.unread_pages
+                    if page.status is status and (page.error is not None) is damaged
+                ]
+                if pages:
+                    sentences.append(_reason_sentence(status, pages))
+        return " ".join(sentences)
+
+    @property
+    def fully_read(self) -> bool:
+        """False as soon as one page was not read, and when nobody checked."""
+        return self.pages_read is not None and self.unread_pages == []
+
 
 # --------------------------------------------------------------------------- API: query
 
@@ -207,6 +318,13 @@ class VectorMap(BaseModel):
     )
 
 
+class DocumentPages(PageReport):
+    """What was read of one of the documents a question was searched in."""
+
+    document_id: str
+    document_title: str
+
+
 class GroundedAnswer(BaseModel):
     query: str
     answer: str
@@ -235,17 +353,24 @@ class GroundedAnswer(BaseModel):
             "that do not spread in two directions, or an error (see the README, The vector map)."
         ),
     )
+    documents_not_fully_read: list[DocumentPages] | None = Field(
+        default=None,
+        description=(
+            "The searched documents that have unread pages, or whose pages were never checked: "
+            "the answer cannot take those pages into account. Empty when every page was read. "
+            "Null only in answers recorded before this field existed."
+        ),
+    )
 
 
 # -------------------------------------------------------------------------- API: ingest
 
 
-class IngestResponse(BaseModel):
+class IngestResponse(PageReport):
     document_id: str
     filename: str
     title: str
     chunks_count: int = Field(ge=0)
-    pages_count: int = Field(ge=0)
     processing_time_ms: float = Field(ge=0.0)
 
 
@@ -272,11 +397,10 @@ class HealthResponse(BaseModel):
 # ----------------------------------------------------------------------- API: corpus
 
 
-class DocumentSummary(BaseModel):
+class DocumentSummary(PageReport):
     id: str
     title: str
     filename: str
-    pages_count: int = Field(ge=0)
     chunks_count: int = Field(ge=0)
     created_at: datetime | None = None
 
@@ -298,6 +422,13 @@ class PlaygroundConfig(BaseModel):
     )
     system_prompt: str = Field(
         default="", description="The rules the language model answers under (shown to learners)."
+    )
+    upload_limit_bytes: int | None = Field(
+        default=None,
+        description=(
+            "The largest PDF the page may upload. Null when it may not upload at all: the page "
+            "has no API key to send, so uploads must be open to everyone."
+        ),
     )
 
 

@@ -27,6 +27,11 @@ def fold_compat(text: str) -> str:
     )
 
 
+def one_line(text: str) -> str:
+    """Printable characters only, on one line: for the names and messages that get stored."""
+    return " ".join("".join(ch if ch.isprintable() else " " for ch in text).split())
+
+
 def has_control_characters(text: str) -> bool:
     """True when ``text`` holds a C0/C1 control character other than tab or a line break."""
     return any(unicodedata.category(ch) == "Cc" and ch not in _CONTROL_KEEP for ch in text)

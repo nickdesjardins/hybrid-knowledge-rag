@@ -289,6 +289,14 @@ curl -X POST https://hybrid-retrieval-engine.onrender.com/api/v1/ingest -H "X-AP
 Use `curl.exe`, not `curl`, in Windows PowerShell 5.1: there `curl` is an alias of another
 command that does not take these options.
 
+The answer says how many pages were read and why the others were not, and the page keeps showing it
+under the document's name.
+
+**"Not checked" under a document** means that it was loaded before the service checked its pages.
+For the four samples, run `scripts\record_runs.py --reseed` (below): it loads them again. Add
+`--seed-only` to stop there and spend no request; the runs on the project page then still name the
+old chunks, so record them again before you use `--maps-only`.
+
 **Keep the demo awake (optional, part of the day only).** A free cron-job.org job can request
 <https://hybrid-retrieval-engine.onrender.com/livez> every 10 minutes so visitors do not wait for
 a cold start. Point it at `/livez` only: it never touches the database, so Neon still suspends

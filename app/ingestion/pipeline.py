@@ -20,6 +20,7 @@ from app.ingestion.chunker import chunk_document
 from app.ingestion.contextualizer import Contextualizer, apply_context
 from app.ingestion.pdf_parser import parse_pdf_bytes_async
 from app.retrieval.embedder import Embedder
+from app.schemas import UnreadPage
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +33,8 @@ class DocumentStore(Protocol):
         filename: str,
         chunks: Sequence[ChunkRecord],
         page_count: int | None = None,
+        pages_read: int | None = None,
+        unread_pages: Sequence[UnreadPage] | None = None,
     ) -> uuid.UUID: ...
 
 
@@ -52,6 +55,8 @@ class IngestResult:
     title: str
     filename: str
     pages_count: int
+    pages_read: int
+    unread_pages: list[UnreadPage]
     chunks_count: int
     processing_time_ms: float
 
@@ -77,11 +82,11 @@ async def ingest_pdf(
         overlap=settings.chunk_overlap_tokens,
     )
     if not chunks:
-        raise EmptyDocumentError("No text chunks could be produced")
+        raise EmptyDocumentError("its text could not be cut into passages.")
     if len(chunks) > settings.max_chunks_per_document:
         raise PDFTooLargeError(
-            f"Document produces {len(chunks)} chunks; limit is MAX_CHUNKS_PER_DOCUMENT="
-            f"{settings.max_chunks_per_document}"
+            f"it makes {len(chunks)} passages, and the limit is "
+            f"{settings.max_chunks_per_document} (MAX_CHUNKS_PER_DOCUMENT)."
         )
 
     contexts = await components.contextualizer.contextualize(parsed, chunks)
@@ -101,19 +106,29 @@ async def ingest_pdf(
         )
         for chunk, text, vector in zip(chunks, contextualized, embeddings, strict=True)
     ]
-    document_id = await components.store.store_document(
-        title=parsed.title, filename=filename, chunks=records, page_count=parsed.page_count
-    )
-    # Every write goes through here, so this is where the cached corpus listing and the vector
-    # map's projection of the corpus go stale.
-    for cache in ("catalogue", "vector_map"):
-        invalidate = getattr(getattr(components, cache, None), "invalidate", None)
-        if callable(invalidate):
-            invalidate()
+    unread_pages = parsed.unread_pages
+    try:
+        document_id = await components.store.store_document(
+            title=parsed.title,
+            filename=filename,
+            chunks=records,
+            page_count=parsed.page_count,
+            pages_read=parsed.pages_read,
+            unread_pages=unread_pages,
+        )
+    finally:
+        # Every write goes through here, so this is where the cached corpus listing and the
+        # vector map's projection of the corpus go stale. After an error too: a connection that
+        # breaks during the commit can leave the document stored.
+        for cache in ("catalogue", "vector_map"):
+            invalidate = getattr(getattr(components, cache, None), "invalidate", None)
+            if callable(invalidate):
+                invalidate()
     elapsed_ms = (time.perf_counter() - started) * 1000.0
     logger.info(
-        "Ingested %s: %d pages, %d chunks in %.0f ms",
+        "Ingested %s: %d of %d pages read, %d chunks in %.0f ms",
         filename,
+        parsed.pages_read,
         parsed.page_count,
         len(records),
         elapsed_ms,
@@ -123,6 +138,8 @@ async def ingest_pdf(
         title=parsed.title,
         filename=filename,
         pages_count=parsed.page_count,
+        pages_read=parsed.pages_read,
+        unread_pages=unread_pages,
         chunks_count=len(records),
         processing_time_ms=round(elapsed_ms, 2),
     )

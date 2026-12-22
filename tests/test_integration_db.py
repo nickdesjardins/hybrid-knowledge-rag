@@ -31,6 +31,7 @@ from app.retrieval.hybrid_search import (
     rrf_score,
 )
 from app.retrieval.vector_map import PREVIEW_CHARS, VectorMapper, preview_of
+from app.schemas import PageStatus, UnreadPage
 
 DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(not DATABASE_URL, reason="TEST_DATABASE_URL not set")
@@ -139,6 +140,46 @@ async def test_init_schema_is_idempotent_and_detects_dimension_drift(db: Databas
     drifted = Database(_settings(embedding_dimensions=32), engine=db.engine)
     with pytest.raises(ConfigurationError, match="vector\\(64\\)"):
         await drifted.init_schema()
+
+
+async def test_page_report_is_kept_and_older_documents_are_not_checked(db: Database) -> None:
+    async with db.engine.begin() as conn:  # a database from before the page report
+        await conn.execute(
+            text("ALTER TABLE documents DROP COLUMN pages_read, DROP COLUMN unread_pages")
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO documents (id, title, filename, page_count) "
+                "VALUES (gen_random_uuid(), 'Before', 'before.pdf', 4)"
+            )
+        )
+    await db.init_schema()
+    unread = [
+        UnreadPage(page_number=2, status=PageStatus.IMAGE_WITHOUT_TEXT),
+        UnreadPage(page_number=3, status=PageStatus.FAILED, error='a "quoted" error, déjà vu'),
+    ]
+    await db.store_document(
+        title="After",
+        filename="after.pdf",
+        chunks=[],
+        page_count=3,
+        pages_read=1,
+        unread_pages=unread,
+    )
+    await db.store_document(
+        title="Complete",
+        filename="complete.pdf",
+        chunks=[],
+        page_count=2,
+        pages_read=2,
+        unread_pages=[],
+    )
+
+    before, after, complete = await db.list_documents()
+    assert before.pages_summary.startswith("Not checked") and not before.fully_read
+    assert (before.pages_count, before.pages_read, before.unread_pages) == (4, None, None)
+    assert (after.pages_count, after.pages_read, after.unread_pages) == (3, 1, unread)
+    assert complete.unread_pages == [] and complete.fully_read
 
 
 async def test_hybrid_search_fuses_dense_and_sparse_arms(db: Database) -> None:

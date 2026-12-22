@@ -13,6 +13,7 @@ from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import (
@@ -26,9 +27,11 @@ from app.config import Settings
 from app.errors import ConfigurationError
 from app.ingestion.chunker import page_for_offset
 from app.retrieval.vector_map import ChunkVector, preview_of
-from app.schemas import DocumentSummary
+from app.schemas import DocumentSummary, UnreadPage
 
 logger = logging.getLogger(__name__)
+
+_UNREAD_PAGES = TypeAdapter(list[UnreadPage])
 
 
 @dataclass(slots=True)
@@ -62,15 +65,21 @@ def build_schema_statements(settings: Settings) -> list[str]:
         "CREATE EXTENSION IF NOT EXISTS vector;",
         """
         CREATE TABLE IF NOT EXISTS documents (
-            id         UUID PRIMARY KEY,
-            title      TEXT NOT NULL,
-            filename   TEXT NOT NULL,
-            page_count INTEGER,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            id           UUID PRIMARY KEY,
+            title        TEXT NOT NULL,
+            filename     TEXT NOT NULL,
+            page_count   INTEGER,
+            pages_read   INTEGER,
+            unread_pages JSONB,
+            created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
         );
         """,
         # Databases created before page_count existed (idempotent, metadata-only change).
         "ALTER TABLE documents ADD COLUMN IF NOT EXISTS page_count INTEGER;",
+        # The same for the page report. It stays NULL for the documents already there, and NULL
+        # reads as "not checked": nobody knows whether all their pages were read.
+        "ALTER TABLE documents ADD COLUMN IF NOT EXISTS pages_read INTEGER;",
+        "ALTER TABLE documents ADD COLUMN IF NOT EXISTS unread_pages JSONB;",
         f"""
         CREATE TABLE IF NOT EXISTS document_chunks (
             id                     UUID PRIMARY KEY,
@@ -101,8 +110,9 @@ def build_schema_statements(settings: Settings) -> list[str]:
 
 _INSERT_DOCUMENT_SQL = text(
     """
-    INSERT INTO documents (id, title, filename, page_count)
-    VALUES (:id, :title, :filename, :page_count)
+    INSERT INTO documents (id, title, filename, page_count, pages_read, unread_pages)
+    VALUES (:id, :title, :filename, :page_count, :pages_read,
+            CAST(CAST(:unread_pages AS text) AS jsonb))
     """
 )
 
@@ -110,10 +120,11 @@ _LIST_DOCUMENTS_SQL = text(
     """
     SELECT d.id, d.title, d.filename, d.created_at,
            COUNT(c.id) AS chunks_count,
-           COALESCE(d.page_count, MAX(c.page_number), 0) AS pages_count
+           COALESCE(d.page_count, MAX(c.page_number), 0) AS pages_count,
+           d.pages_read, d.unread_pages
     FROM documents AS d
     LEFT JOIN document_chunks AS c ON c.document_id = d.id
-    GROUP BY d.id, d.title, d.filename, d.created_at, d.page_count
+    GROUP BY d.id
     ORDER BY d.created_at ASC, d.title ASC
     """
 )
@@ -144,6 +155,20 @@ _INSERT_CHUNK_SQL = text(
          CAST(CAST(:embedding AS text) AS vector), CAST(CAST(:page_map AS text) AS jsonb))
     """
 )
+
+
+def _decode_unread_pages(value: object) -> list[UnreadPage] | None:
+    """JSONB arrives as text through a raw statement; tolerate both text and decoded lists.
+
+    Anything else than a valid list becomes None, which reads as "not checked", never as "all
+    pages read".
+    """
+    try:
+        if isinstance(value, (str, bytes, bytearray)):
+            return _UNREAD_PAGES.validate_json(value)
+        return _UNREAD_PAGES.validate_python(value)
+    except ValidationError:
+        return None
 
 
 class Database:
@@ -269,6 +294,8 @@ class Database:
                 title=row["title"],
                 filename=row["filename"],
                 pages_count=int(row["pages_count"] or 0),
+                pages_read=row["pages_read"],
+                unread_pages=_decode_unread_pages(row["unread_pages"]),
                 chunks_count=int(row["chunks_count"] or 0),
                 created_at=row["created_at"],
             )
@@ -321,6 +348,8 @@ class Database:
         filename: str,
         chunks: Sequence[ChunkRecord],
         page_count: int | None = None,
+        pages_read: int | None = None,
+        unread_pages: Sequence[UnreadPage] | None = None,
         document_id: uuid.UUID | None = None,
     ) -> uuid.UUID:
         """Insert a document and all of its chunks in one transaction."""
@@ -329,7 +358,16 @@ class Database:
             async with session.begin():
                 await session.execute(
                     _INSERT_DOCUMENT_SQL,
-                    {"id": doc_id, "title": title, "filename": filename, "page_count": page_count},
+                    {
+                        "id": doc_id,
+                        "title": title,
+                        "filename": filename,
+                        "page_count": page_count,
+                        "pages_read": pages_read,
+                        "unread_pages": None
+                        if unread_pages is None
+                        else _UNREAD_PAGES.dump_json(list(unread_pages)).decode(),
+                    },
                 )
                 if chunks:
                     await session.execute(

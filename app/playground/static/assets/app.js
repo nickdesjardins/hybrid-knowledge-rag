@@ -12,6 +12,10 @@
   var result = $("result");
   var chips = $("chips");
   var docs = $("docs");
+  var uploadForm = $("upload-form");
+  var uploadFile = $("upload-file");
+  var uploadBtn = $("upload-btn");
+  var uploadLimit = 0; // bytes; 0 means that this page may not upload
   var explain = window.RagExplain;
   var systemPrompt = "";
 
@@ -28,9 +32,13 @@
   }
 
   // ---------------------------------------------------------------- helpers ---
-  function setStatus(text, kind) {
-    statusLine.textContent = text || "";
-    if (kind) { statusLine.dataset.kind = kind; } else { delete statusLine.dataset.kind; }
+  function say(line, text, kind) {
+    line.textContent = text || "";
+    if (kind) { line.dataset.kind = kind; } else { delete line.dataset.kind; }
+  }
+  function setStatus(text, kind) { say(statusLine, text, kind); }
+  function readJson(r) {
+    return r.json().catch(function () { return null; }).then(function (body) { return { status: r.status, body: body }; });
   }
   function el(tag, cls, text) {
     var node = document.createElement(tag);
@@ -58,6 +66,57 @@
     refused: "The model declined to answer"
   };
 
+  // ------------------------------------------------------------- pages read ---
+  // The server writes the sentence (pages_summary); this only says how serious it is. "missing":
+  // something on a page was not read. "unchecked": loaded before pages were checked, so nobody
+  // knows. "blank": only blank pages were left out. "read": nothing was.
+  function pagesKind(report) {
+    if (!report.unread_pages || report.pages_read === null) return "unchecked";
+    if (!report.unread_pages.length) return "read";
+    return report.unread_pages.every(function (page) { return page.status === "blank"; }) ? "blank" : "missing";
+  }
+  var UNREAD_WORDS = {
+    missing: {
+      lead: "Some pages of the documents searched were not read.",
+      answered: " This answer may leave out what they say.",
+      insufficient_context: " What you asked may be on one of them."
+    },
+    unchecked: {
+      lead: "It is not known whether every page of the documents searched was read.",
+      answered: " This answer may be incomplete.",
+      insufficient_context: " What you asked may be on a page that was not read."
+    },
+    blank: { lead: "Every page of the documents searched was read, except the blank ones." }
+  };
+  var UNREAD_ORDER = ["missing", "unchecked", "blank"]; // the most serious first
+  function renderUnread(body) {
+    var box = $("unread");
+    var reports = body.documents_not_fully_read || [];
+    box.textContent = "";
+    box.hidden = !reports.length;
+    if (!reports.length) return;
+    reports = reports.slice().sort(function (a, b) {
+      return UNREAD_ORDER.indexOf(pagesKind(a)) - UNREAD_ORDER.indexOf(pagesKind(b));
+    });
+    var worst = pagesKind(reports[0]);
+    box.dataset.kind = worst;
+    box.appendChild(el("p", null, UNREAD_WORDS[worst].lead + (UNREAD_WORDS[worst][body.status] || "")));
+    var list = el("ul");
+    reports.forEach(function (report) {
+      var li = el("li");
+      li.appendChild(el("strong", null, report.document_title + ": "));
+      li.appendChild(document.createTextNode(report.pages_summary));
+      list.appendChild(li);
+    });
+    if (reports.length > 3) {
+      var more = el("details");
+      more.appendChild(el("summary", null, "Show the " + reports.length + " documents"));
+      more.appendChild(list);
+      list = more;
+    }
+    box.appendChild(list);
+  }
+
   // ------------------------------------------------------------- teaching ---
   if (explain) {
     explain.sandbox($("lab-body"));
@@ -83,19 +142,32 @@
           $("rules").hidden = false;
         }
 
+        uploadLimit = cfg.upload_limit_bytes || 0;
+        uploadForm.hidden = !uploadLimit;
+
+        // This runs again after an upload: start both lists over, and keep the chosen filter.
+        var chosen = filter.value;
+        while (filter.options.length > 1) filter.remove(1);
         docs.textContent = "";
         if (!cfg.documents.length) {
           docs.appendChild(el("li", "muted", cfg.demo_mode
             ? "The corpus is being seeded; refresh in a minute."
-            : "No documents yet. Ingest a PDF with POST /api/v1/ingest."));
+            : "No documents yet. " + (uploadLimit ? "Add a PDF below." : "Ingest a PDF with POST /api/v1/ingest.")));
         }
         cfg.documents.forEach(function (d) {
           var li = el("li");
-          li.appendChild(el("span", "doc__title", d.title));
+          // The title can come from inside the PDF; the file's name is what an upload is known by.
+          var title = el("span", "doc__title", d.title + " ");
+          title.appendChild(el("span", "doc__file", d.filename));
+          li.appendChild(title);
           li.appendChild(el("span", "doc__meta", d.pages_count + " pages · " + d.chunks_count + " chunks"));
+          var pages = el("span", "doc__pages", d.pages_summary);
+          pages.dataset.kind = pagesKind(d);
+          li.appendChild(pages);
           docs.appendChild(li);
           var opt = el("option", null, d.title);
           opt.value = d.id;
+          opt.selected = d.id === chosen;
           filter.appendChild(opt);
         });
         chips.textContent = "";
@@ -134,6 +206,7 @@
       + " · retrieval " + ms(body.retrieval_latency_ms) + " · total " + ms(body.total_latency_ms)
       + (body.generation_model ? " · " + body.generation_model : "");
     $("result-answer").textContent = body.answer;
+    renderUnread(body);
     var list = $("citations");
     list.textContent = "";
     if (!body.citations.length) {
@@ -180,9 +253,7 @@
       headers: { "Content-Type": "application/json", "Accept": "application/json" },
       body: JSON.stringify(payload)
     })
-      .then(function (r) {
-        return r.json().catch(function () { return null; }).then(function (body) { return { status: r.status, body: body }; });
-      })
+      .then(readJson)
       .then(function (res) {
         if (res.status === 200 && res.body) {
           setStatus("Answered in " + Math.round(performance.now() - started) + " ms round trip. The walkthrough under the answer explains each step.");
@@ -193,6 +264,53 @@
       })
       .catch(function () { setStatus("The request did not reach the service. Is it awake?", "error"); })
       .finally(function () { askBtn.disabled = false; });
+  });
+
+  // ------------------------------------------------------------------ upload ---
+  function sizeText(bytes) {
+    return bytes >= 1048576 ? Math.round(bytes / 104857.6) / 10 + " MB" : Math.round(bytes / 102.4) / 10 + " KB";
+  }
+
+  uploadForm.addEventListener("submit", function (event) {
+    event.preventDefault();
+    var file = uploadFile.files[0];
+    var line = $("upload-status");
+    if (!file) return;
+    function finish(text, kind) {
+      say(line, text, kind);
+      // Emptied after every answer: a browser does not send a file that changed after it was
+      // chosen, so a file that was corrected has to be chosen again.
+      uploadForm.reset();
+      uploadFile.disabled = uploadBtn.disabled = false;
+    }
+    if (file.size > uploadLimit) {
+      // Checked here too: the server refuses such a file before it reads the file's name.
+      finish(file.name + " was refused: it is larger than the limit of " + sizeText(uploadLimit) + " (MAX_UPLOAD_BYTES).", "error");
+      return;
+    }
+    // The service goes on when the connection breaks or a proxy gives up, and stores the file.
+    var unknown = "It is not known whether " + file.name + " was added: the service did not confirm it. "
+      + "Reload this page in a minute and look for it in the list before you upload it again.";
+    uploadFile.disabled = uploadBtn.disabled = true;
+    say(line, "Reading " + file.name + "… a long document can take a minute.");
+    var data = new FormData();
+    data.append("file", file);
+    fetch("/api/v1/ingest", { method: "POST", headers: { "Accept": "application/json" }, body: data })
+      .then(readJson)
+      .then(function (res) {
+        if (res.status === 200 && res.body) {
+          finish(res.body.filename + " was added. " + res.body.pages_summary, pagesKind(res.body) === "missing" ? "warn" : "");
+          return loadConfig();
+        }
+        var reason = res.body && typeof res.body.detail === "string" ? res.body.detail : "";
+        if (!reason && (res.status < 400 || res.status >= 500)) { finish(unknown, "error"); return; }
+        reason = reason || "the service answered " + res.status + ".";
+        // A refusal starts with the file's name, or with "The upload" when the server stopped
+        // before it could read the name. Any other failure has neither.
+        reason = reason.replace("The upload was refused: ", function () { return file.name + " was refused: "; });
+        finish(reason.indexOf(" was refused: ") > 0 ? reason : file.name + " was not added: " + reason, "error");
+      })
+      .catch(function () { finish(unknown, "error"); });
   });
 
   loadConfig();

@@ -113,7 +113,7 @@ async def test_ingest_rejects_empty_and_corrupt_files(client: AsyncClient) -> No
         "/api/v1/ingest", files={"file": ("junk.pdf", b"not a pdf at all", "application/pdf")}
     )
     assert response.status_code == 400
-    assert "Could not open PDF" in response.json()["detail"]
+    assert "junk.pdf was refused: it cannot be opened" in response.json()["detail"]
 
 
 async def test_ingest_rejects_oversized_upload(
@@ -345,7 +345,7 @@ async def test_body_size_middleware_rejects_on_content_length_before_parsing(
             "/api/v1/ingest", files={"file": ("big.pdf", b"x" * 200_000, "application/pdf")}
         )
     assert response.status_code == 413
-    assert "Request body exceeds" in response.json()["detail"]
+    assert "larger than the limit of 1 KB (MAX_UPLOAD_BYTES)" in response.json()["detail"]
     # Other routes are untouched by the middleware.
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as http:
         assert (await http.get("/health")).status_code == 200

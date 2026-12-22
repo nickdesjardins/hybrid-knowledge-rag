@@ -40,7 +40,13 @@ from app.main import Components, create_app  # noqa: E402
 from app.retrieval.embedder import HashingEmbedder  # noqa: E402
 from app.retrieval.hybrid_search import HybridResult, reciprocal_rank_fusion  # noqa: E402
 from app.retrieval.vector_map import ChunkVector, VectorMapper, preview_of  # noqa: E402
-from app.schemas import CutChunk, DocumentSummary, RerankedChunk, RetrievedChunk  # noqa: E402
+from app.schemas import (  # noqa: E402
+    CutChunk,
+    DocumentSummary,
+    RerankedChunk,
+    RetrievedChunk,
+    UnreadPage,
+)
 
 EMBEDDING_DIMS = 256
 
@@ -97,6 +103,21 @@ def make_pdf(pages: Sequence[Sequence[str]]) -> bytes:
     return data
 
 
+def picture_of_text() -> pymupdf.Pixmap:
+    """A typed page turned into a picture, like a scan: people can read it, the parser cannot."""
+    with pymupdf.open(stream=make_pdf(SAMPLE_PAGES[:1]), filetype="pdf") as document:
+        return document[0].get_pixmap(dpi=60, colorspace=pymupdf.csGRAY)
+
+
+def make_mixed_pdf() -> bytes:
+    """Three pages: typed text about batch records, a scan, and nothing."""
+    with pymupdf.open(stream=make_pdf(SAMPLE_PAGES[2:]), filetype="pdf") as document:
+        scan = document.new_page(width=595, height=842)
+        scan.insert_image(scan.rect, pixmap=picture_of_text())
+        document.new_page(width=595, height=842)
+        return document.tobytes()
+
+
 def _tokens(text: str) -> set[str]:
     return {t.lower() for t in _WORD_RE.findall(text) if len(t) > 2 and t.lower() not in _STOPWORDS}
 
@@ -123,6 +144,7 @@ class InMemoryStore:
         self.chunks: list[dict[str, object]] = []
         self.search_calls: list[str | None] = []
         self.page_counts: dict[str, int | None] = {}
+        self.page_reports: dict[str, tuple[int | None, list[UnreadPage] | None]] = {}
         self.vector_reads: list[int] = []  # the limit of each chunk_vectors call
 
     async def ping(self) -> bool:
@@ -135,6 +157,7 @@ class InMemoryStore:
         summaries = []
         for document_id, meta in self.documents.items():
             chunks = [c for c in self.chunks if c["document_id"] == document_id]
+            pages_read, unread_pages = self.page_reports.get(document_id, (None, None))
             summaries.append(
                 DocumentSummary(
                     id=document_id,
@@ -142,6 +165,8 @@ class InMemoryStore:
                     filename=meta["filename"],
                     pages_count=self.page_counts.get(document_id)
                     or max((int(c["page_number"]) for c in chunks), default=0),  # type: ignore[call-overload]
+                    pages_read=pages_read,
+                    unread_pages=unread_pages,
                     chunks_count=len(chunks),
                 )
             )
@@ -154,10 +179,16 @@ class InMemoryStore:
         filename: str,
         chunks: Sequence[ChunkRecord],
         page_count: int | None = None,
+        pages_read: int | None = None,
+        unread_pages: Sequence[UnreadPage] | None = None,
     ) -> uuid.UUID:
         document_id = uuid.uuid5(uuid.NAMESPACE_URL, f"{filename}:{title}:{len(self.documents)}")
         self.documents[str(document_id)] = {"title": title, "filename": filename}
         self.page_counts[str(document_id)] = page_count
+        self.page_reports[str(document_id)] = (
+            pages_read,
+            None if unread_pages is None else list(unread_pages),
+        )
         for chunk in chunks:
             self.chunks.append(
                 {
