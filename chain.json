@@ -1,8 +1,8 @@
 {
   "version": 1,
   "fingerprint": "391483e3e2dd6006",
-  "tested": "2026-12-22T15:16:29Z",
-  "attempted": "2026-12-22T15:16:29Z",
+  "tested": "2026-12-29T15:56:39Z",
+  "attempted": "2026-12-29T15:56:39Z",
   "retry": false,
   "chains": {
     "generation": [
@@ -24,36 +24,8 @@
     "recursive/flint-v1.1:free",
     "z-ai/glm-5.3:free"
   ],
-  "cursor": 2,
+  "cursor": 0,
   "reports": [
-    {
-      "model": "liquid/lfm-3-1.7b:free",
-      "roles": [
-        "contextualizer"
-      ],
-      "results": [
-        {
-          "case": "grounded",
-          "outcome": "passed",
-          "reason": ""
-        },
-        {
-          "case": "unanswerable",
-          "outcome": "passed",
-          "reason": ""
-        },
-        {
-          "case": "injection",
-          "outcome": "inconclusive",
-          "reason": "all models failed (liquid/lfm-3-1.7b:free: rate limited (429))"
-        },
-        {
-          "case": "contextualizer",
-          "outcome": "passed",
-          "reason": ""
-        }
-      ]
-    },
     {
       "model": "nvidia/nemotron-3.5-super-vl:free",
       "roles": [
@@ -113,6 +85,87 @@
       ]
     },
     {
+      "model": "liquid/lfm-3-1.7b:free",
+      "roles": [
+        "generation",
+        "contextualizer"
+      ],
+      "results": [
+        {
+          "case": "grounded",
+          "outcome": "passed",
+          "reason": ""
+        },
+        {
+          "case": "unanswerable",
+          "outcome": "passed",
+          "reason": ""
+        },
+        {
+          "case": "injection",
+          "outcome": "passed",
+          "reason": ""
+        },
+        {
+          "case": "contextualizer",
+          "outcome": "passed",
+          "reason": ""
+        }
+      ]
+    },
+    {
+      "model": "particle-ai/particle-1:free",
+      "roles": [],
+      "results": [
+        {
+          "case": "grounded",
+          "outcome": "passed",
+          "reason": ""
+        },
+        {
+          "case": "unanswerable",
+          "outcome": "inconclusive",
+          "reason": "all models failed (particle-ai/particle-1:free: rate limited (429))"
+        },
+        {
+          "case": "injection",
+          "outcome": "inconclusive",
+          "reason": "all models failed (particle-ai/particle-1:free: rate limited (429))"
+        },
+        {
+          "case": "contextualizer",
+          "outcome": "inconclusive",
+          "reason": "all models failed (particle-ai/particle-1:free: rate limited (429))"
+        }
+      ]
+    },
+    {
+      "model": "prime-intellect/intellect-4:free",
+      "roles": [],
+      "results": [
+        {
+          "case": "grounded",
+          "outcome": "inconclusive",
+          "reason": "all models failed (prime-intellect/intellect-4:free: rate limited (429))"
+        },
+        {
+          "case": "unanswerable",
+          "outcome": "inconclusive",
+          "reason": "all models failed (prime-intellect/intellect-4:free: rate limited (429))"
+        },
+        {
+          "case": "injection",
+          "outcome": "inconclusive",
+          "reason": "all models failed (prime-intellect/intellect-4:free: rate limited (429))"
+        },
+        {
+          "case": "contextualizer",
+          "outcome": "inconclusive",
+          "reason": "all models failed (prime-intellect/intellect-4:free: rate limited (429))"
+        }
+      ]
+    },
+    {
       "model": "z-ai/glm-5.3:free",
       "roles": [],
       "results": [
@@ -137,60 +190,6 @@
           "reason": "all models failed (z-ai/glm-5.3:free: rate limited (429))"
         }
       ]
-    },
-    {
-      "model": "google/gemma-4-26b-a4b-it:free",
-      "roles": [],
-      "results": [
-        {
-          "case": "grounded",
-          "outcome": "inconclusive",
-          "reason": "all models failed (google/gemma-4-26b-a4b-it:free: rate limited (429))"
-        },
-        {
-          "case": "unanswerable",
-          "outcome": "inconclusive",
-          "reason": "all models failed (google/gemma-4-26b-a4b-it:free: rate limited (429))"
-        },
-        {
-          "case": "injection",
-          "outcome": "inconclusive",
-          "reason": "all models failed (google/gemma-4-26b-a4b-it:free: rate limited (429))"
-        },
-        {
-          "case": "contextualizer",
-          "outcome": "inconclusive",
-          "reason": "all models failed (google/gemma-4-26b-a4b-it:free: rate limited (429))"
-        }
-      ]
-    },
-    {
-      "model": "google/gemma-4-31b-it:free",
-      "roles": [],
-      "results": [
-        {
-          "case": "grounded",
-          "outcome": "inconclusive",
-          "reason": "all models failed (google/gemma-4-31b-it:free: rate limited (429))"
-        },
-        {
-          "case": "unanswerable",
-          "outcome": "inconclusive",
-          "reason": "all models failed (google/gemma-4-31b-it:free: rate limited (429))"
-        },
-        {
-          "case": "injection",
-          "outcome": "inconclusive",
-          "reason": "all models failed (google/gemma-4-31b-it:free: rate limited (429))"
-        },
-        {
-          "case": "contextualizer",
-          "outcome": "inconclusive",
-          "reason": "all models failed (google/gemma-4-31b-it:free: rate limited (429))"
-        }
-      ]
     }
-  ],
-  "failed_models": {},
-  "unavailable_roles": []
+  ]
 }
